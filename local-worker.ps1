@@ -122,7 +122,7 @@ try {
     }
     'aider' {
       $env:OLLAMA_API_BASE = $OllamaUrl
-      aider --model "ollama_chat/$Model" --yes-always --analytics-disable --no-auto-commits --no-show-model-warnings --no-check-update --message $Task @Files
+      aider --model "ollama_chat/$Model" --yes-always --analytics-disable --no-detect-urls --no-auto-commits --no-show-model-warnings --no-check-update --message $Task @Files
     }
   }
   if ($LASTEXITCODE) { Write-Host ">> $Engine exited with code $LASTEXITCODE" }
