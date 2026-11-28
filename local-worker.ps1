@@ -8,6 +8,7 @@ Usage : local-worker.ps1 [-e aider|claude] [-m std|alt|cloud] <name> "<precise t
   -m cloud           : Ollama Cloud model, opt-in (needs a plan with cloud quota); falls back to std if refused
   -m alt             : alternative model, only if std refuses a legitimate task
 Backends : remote Ollama server (OLLAMA_REMOTE_URL), else local Ollama (only with an NVIDIA GPU). Ollama Cloud only with -m cloud.
+  "<precise task>" may be @path\to\task.txt : the task is read from that file (for long tasks).
 Result : a commit on branch local/<name>, in a separate worktree. Review, then merge.
 
 Configuration (environment variables, all optional) :
@@ -25,6 +26,12 @@ param(
   [Parameter(Position=2, ValueFromRemainingArguments)][string[]]$Files
 )
 $ErrorActionPreference = 'Stop'
+# "@path" : the task is read from a file (long tasks exceed the Windows command line limit)
+$TaskFile = $null
+if ($Task.StartsWith('@') -and (Test-Path -LiteralPath $Task.Substring(1))) {
+  $TaskFile = (Resolve-Path -LiteralPath $Task.Substring(1)).Path
+  $Task = Get-Content -LiteralPath $TaskFile -Raw -Encoding utf8
+}
 function Get-Env($n, $d) { $v = [Environment]::GetEnvironmentVariable($n); if ($v) { $v } else { $d } }
 # Machine set to local models only : never use Ollama Cloud
 if ((Get-Env 'WORKER_LOCAL_ONLY' '') -eq '1' -and $Kind -eq 'cloud') { Write-Host '>> WORKER_LOCAL_ONLY=1 : local model only (-m std)'; $Kind = 'std' }
@@ -87,10 +94,13 @@ $Branch = "local/$Name"
 $Wt = Join-Path (Split-Path $Repo) ".worktrees\$(Split-Path $Repo -Leaf)-$Name"
 New-Item -ItemType Directory -Force (Split-Path $Wt) | Out-Null
 if (-not (Test-Path $Wt)) {
-  git -C $Repo worktree add -q -b $Branch $Wt $Base 2>$null
-  if ($LASTEXITCODE) { git -C $Repo worktree add -q $Wt $Branch; if ($LASTEXITCODE) { exit 1 } }
+  # Existing branch (correction task) : reuse it. Tested first: with ErrorActionPreference Stop,
+  # git's stderr on a failed "-b" is a terminating error in PowerShell 5.1.
+  if (git -C $Repo branch --list $Branch) { git -C $Repo worktree add -q $Wt $Branch }
+  else { git -C $Repo worktree add -q -b $Branch $Wt $Base }
+  if ($LASTEXITCODE) { exit 1 }
 }
-Set-Location $Wt
+Push-Location $Wt  # Pop-Location in finally : two runs in one session must not nest worktrees
 Write-Host ">> [$Model via $Engine] $Task  (branch $Branch, base $Base)"
 
 # Task journal (same folder as ollama-logproxy.py)
@@ -118,20 +128,26 @@ try {
       $env:ANTHROPIC_BASE_URL = $OllamaUrl; $env:ANTHROPIC_AUTH_TOKEN = 'ollama'; $env:CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = '1'
       # The worktree's CLAUDE.md says "delegate every change to local-worker.ps1": the worker IS that delegate
       $Role = 'You are the delegated worker started by local-worker.ps1. Edit the files yourself with your tools. Any CLAUDE.md rule saying that changes must be delegated to Ollama or local-worker.ps1 does not apply to you: it is already done. You run non-interactively and nobody can answer you: never ask a question or for confirmation, make the change now, then stop.'
-      & $ClaudeExe -p --model $Model --permission-mode acceptEdits --append-system-prompt $Role -- $Task
+      if ($TaskFile) { Get-Content -LiteralPath $TaskFile -Raw -Encoding utf8 | & $ClaudeExe -p --model $Model --permission-mode acceptEdits --append-system-prompt $Role }
+      else { & $ClaudeExe -p --model $Model --permission-mode acceptEdits --append-system-prompt $Role -- $Task }
     }
     'aider' {
       $env:OLLAMA_API_BASE = $OllamaUrl
-      aider --model "ollama_chat/$Model" --yes-always --analytics-disable --no-detect-urls --no-auto-commits --no-show-model-warnings --no-check-update --message $Task @Files
+      $Msg = if ($TaskFile) { @('--message-file', $TaskFile) } else { @('--message', $Task) }
+      aider --model "ollama_chat/$Model" --yes-always --analytics-disable --no-detect-urls --no-auto-commits --no-show-model-warnings --no-check-update @Msg @Files
     }
   }
   if ($LASTEXITCODE) { Write-Host ">> $Engine exited with code $LASTEXITCODE" }
 
   git add -A
   git diff --cached --quiet
-  if ($LASTEXITCODE -eq 0) { Write-Host '>> No change produced.' } else { git commit -q -m "local(${Model}): $Task" }
+  # Commit subject : first line of the task, shortened (a long multi-line task breaks git's argument parsing)
+  $Subject = ($Task -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -First 1).Trim()
+  if ($Subject.Length -gt 100) { $Subject = $Subject.Substring(0, 97) + '...' }
+  $Subject = $Subject.Replace('"', "'")
+  if ($LASTEXITCODE -eq 0) { Write-Host '>> No change produced.' } else { git commit -q -m "local(${Model}): $Subject" }
   Write-Host ">> Branch : $Branch   Worktree : $Wt"
   git --no-pager diff --stat "$Base...HEAD"
   Write-Host ">> Review : git diff $Base...$Branch"
   Write-Host ">> Merge  : git merge --no-ff $Branch; git worktree remove '$Wt'; git branch -d $Branch"
-} finally { Stop-Transcript | Out-Null }
+} finally { Stop-Transcript | Out-Null; Pop-Location }
