@@ -36,6 +36,14 @@ git merge --no-ff local/<name> ->  then remove the worktree and the branch
 
 Without a remote server and without an NVIDIA GPU, the script stops (exit 3) instead of running a 20 GB model on the CPU.
 
+To keep a machine on local models only, even when `-m cloud` is passed, set `WORKER_LOCAL_ONLY=1` for that machine: `-m cloud` then becomes `-m std`.
+
+```powershell
+[Environment]::SetEnvironmentVariable('WORKER_LOCAL_ONLY', '1', 'User')
+```
+
+If aider is not installed, the script uses Claude Code headless. When `claude` is not in the PATH, it uses the copy bundled with the Claude desktop app (`%APPDATA%\Claude\claude-code`).
+
 ### Why the default is no longer Ollama Cloud
 
 The first version used Ollama Cloud (`gpt-oss:120b-cloud`) by default, because the free plan gave enough quota for this kind of small, precise task. My free cloud access ends on November 9, 2026, so the default is now a self-hosted model: a LAN Ollama server running `qwen3-coder:30b`.
@@ -69,6 +77,8 @@ $env:WORKER_MODEL_CLOUD = 'gpt-oss:120b-cloud'
 
 Avoid very small models (3B and below): they are too weak for real code.
 
+With Claude Code headless on a local Ollama, raise Ollama's context window (`OLLAMA_CONTEXT_LENGTH=65536`): Claude Code's system prompt does not fit in the default one.
+
 ## Usage
 
 Run it from inside the git repository you want to change:
@@ -80,7 +90,7 @@ local-worker.ps1 -e aider fix-encoding "In md2docx.py, replace the Unicode chara
 | Option | Values | Default |
 |---|---|---|
 | `-e` | `aider`, `claude` | `aider` |
-| `-m` | `cloud`, `std`, `alt` | `cloud` |
+| `-m` | `std`, `alt`, `cloud` | `std` |
 | `<name>` | branch suffix, `local/<name>` | required |
 | `<task>` | the task, in one string | required |
 | `[files...]` | files aider may edit | none |
@@ -105,7 +115,7 @@ One task, one goal. Give the model:
 3. "change nothing else";
 4. the done criteria, ideally a command that must succeed.
 
-Engine choice: `aider` is recommended. Claude Code headless on top of gpt-oss tended to spawn sub-worktrees of its own and ask questions instead of editing.
+Engine choice: `aider` is recommended. Claude Code headless on top of gpt-oss tended to spawn sub-worktrees of its own and ask questions instead of editing, and on top of `qwen3-coder:30b` it emitted malformed tool calls, so nothing was written. aider runs with `--analytics-disable`.
 
 ## Using it from Claude Code
 
@@ -124,7 +134,7 @@ Add the rules to your global `%USERPROFILE%\.claude\CLAUDE.md`, so every session
   (do not fix it yourself). Then test, `git merge --no-ff`, remove the worktree and the branch.
 ```
 
-For a project where you want Claude to code directly, add an exception in that project's `CLAUDE.md`.
+For a project where you want Claude to code directly, add an exception in that project's `CLAUDE.md`. With `-e claude`, the worker tells the model that such a delegation rule does not apply to it, since it is the delegate.
 
 ## Logs
 
@@ -132,7 +142,7 @@ For a project where you want Claude to code directly, add an exception in that p
 - `~/.local/state/local-worker/worker.log`: transcript of every run
 - `~/.local/state/local-worker/exchanges.jsonl`: every prompt and answer, when the logging proxy runs
 
-`ollama-logproxy.py` is a transparent proxy on `127.0.0.1:11435` in front of the local Ollama. The worker starts it automatically if Python is available and routes local and cloud requests through it. Requests to a remote server bypass it.
+`ollama-logproxy.py` is a transparent proxy on `127.0.0.1:11435` in front of the local Ollama. The worker starts it automatically if Python is available and routes local and cloud requests through it. Requests to a remote server bypass it. It is started from the script folder, so it never keeps a worktree locked.
 
 ## License
 

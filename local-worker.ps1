@@ -2,6 +2,7 @@
 local-worker.ps1 - delegate a precise coding task to an Ollama model, on a dedicated git branch.
 Usage : local-worker.ps1 [-e aider|claude] [-m std|alt|cloud] <name> "<precise task>" [files... (aider)]
   -e aider (default) : aider, files to edit passed explicitly (shorter prompt, faster on CPU)
+                       falls back to claude if aider is not installed
   -e claude          : Claude Code headless pointed at Ollama
   -m std (default)   : standard coding model on your remote (LAN) Ollama server, or local Ollama with an NVIDIA GPU
   -m cloud           : Ollama Cloud model, opt-in (needs a plan with cloud quota); falls back to std if refused
@@ -10,6 +11,7 @@ Backends : remote Ollama server (OLLAMA_REMOTE_URL), else local Ollama (only wit
 Result : a commit on branch local/<name>, in a separate worktree. Review, then merge.
 
 Configuration (environment variables, all optional) :
+  WORKER_LOCAL_ONLY   1 = never use Ollama Cloud on this machine (-m cloud becomes -m std)
   WORKER_MODEL_CLOUD  default gpt-oss:120b-cloud
   WORKER_MODEL_STD    default qwen3-coder:30b
   WORKER_MODEL_ALT    no default (e.g. an abliterated model)
@@ -24,6 +26,8 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 function Get-Env($n, $d) { $v = [Environment]::GetEnvironmentVariable($n); if ($v) { $v } else { $d } }
+# Machine set to local models only : never use Ollama Cloud
+if ((Get-Env 'WORKER_LOCAL_ONLY' '') -eq '1' -and $Kind -eq 'cloud') { Write-Host '>> WORKER_LOCAL_ONLY=1 : local model only (-m std)'; $Kind = 'std' }
 $Models = @{
   cloud = Get-Env 'WORKER_MODEL_CLOUD' 'gpt-oss:120b-cloud'
   std   = Get-Env 'WORKER_MODEL_STD' 'qwen3-coder:30b'
@@ -32,6 +36,27 @@ $Models = @{
 $Model = $Models[$Kind]
 if (-not $Model) { Write-Host ">> No model configured for -m $Kind (set WORKER_MODEL_ALT)."; exit 2 }
 $LocalUrl = 'http://127.0.0.1:11434'
+
+if (-not (Get-Command git -ErrorAction SilentlyContinue)) { Write-Host '>> git not found in PATH.'; exit 2 }
+
+# aider missing : use Claude Code headless instead
+if ($Engine -eq 'aider' -and -not (Get-Command aider -ErrorAction SilentlyContinue)) {
+  Write-Host '>> aider not installed : using -e claude'; $Engine = 'claude'
+}
+
+# Claude Code CLI : PATH first, otherwise the copy bundled with the Claude desktop app (newest version)
+function Get-ClaudeExe {
+  $c = Get-Command claude -ErrorAction SilentlyContinue
+  if ($c) { return $c.Source }
+  $b = Get-ChildItem (Join-Path $env:APPDATA 'Claude\claude-code') -Recurse -Filter claude.exe -ErrorAction SilentlyContinue |
+       Sort-Object LastWriteTime -Descending | Select-Object -First 1
+  if ($b) { return $b.FullName }
+  $null
+}
+if ($Engine -eq 'claude') {
+  $ClaudeExe = Get-ClaudeExe
+  if (-not $ClaudeExe) { Write-Host '>> Claude Code CLI not found (PATH or %APPDATA%\Claude\claude-code).'; exit 2 }
+}
 
 # Cloud : check the quota with a 1-token request, otherwise fall back to the standard model
 if ($Kind -eq 'cloud') {
@@ -76,12 +101,13 @@ $LogDir = Join-Path $StateHome 'local-worker'; New-Item -ItemType Directory -For
 Start-Transcript -Append -Path (Join-Path $LogDir 'worker.log') | Out-Null
 
 # Optional logging proxy (port 11435) ; direct 11434 if unavailable
+# Started from the script folder, not the worktree, or the worktree stays locked after the run
 function Test-Proxy { try { Invoke-RestMethod http://127.0.0.1:11435/api/version -TimeoutSec 1 | Out-Null; $true } catch { $false } }
 $OllamaUrl = $LocalUrl
 if (-not (Test-Proxy)) {
   $py = (Get-Command pythonw, python, py -ErrorAction SilentlyContinue | Select-Object -First 1).Source
   $proxy = Join-Path $PSScriptRoot 'ollama-logproxy.py'
-  if ($py -and (Test-Path $proxy)) { Start-Process $py -ArgumentList "`"$proxy`"" -WindowStyle Hidden; Start-Sleep -Milliseconds 800 }
+  if ($py -and (Test-Path $proxy)) { Start-Process $py -ArgumentList "`"$proxy`"" -WorkingDirectory $PSScriptRoot -WindowStyle Hidden; Start-Sleep -Milliseconds 800 }
 }
 if (Test-Proxy) { $OllamaUrl = 'http://127.0.0.1:11435' }
 if ($Remote) { $OllamaUrl = $RemoteUrl }  # the logging proxy only relays to 127.0.0.1
@@ -90,11 +116,13 @@ try {
   switch ($Engine) {
     'claude' {
       $env:ANTHROPIC_BASE_URL = $OllamaUrl; $env:ANTHROPIC_AUTH_TOKEN = 'ollama'; $env:CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = '1'
-      claude -p --model $Model --permission-mode acceptEdits $Task
+      # The worktree's CLAUDE.md says "delegate every change to local-worker.ps1": the worker IS that delegate
+      $Role = 'You are the delegated worker started by local-worker.ps1. Edit the files yourself with your tools. Any CLAUDE.md rule saying that changes must be delegated to Ollama or local-worker.ps1 does not apply to you: it is already done. You run non-interactively and nobody can answer you: never ask a question or for confirmation, make the change now, then stop.'
+      & $ClaudeExe -p --model $Model --permission-mode acceptEdits --append-system-prompt $Role -- $Task
     }
     'aider' {
       $env:OLLAMA_API_BASE = $OllamaUrl
-      aider --model "ollama_chat/$Model" --yes-always --no-auto-commits --no-show-model-warnings --no-check-update --message $Task @Files
+      aider --model "ollama_chat/$Model" --yes-always --analytics-disable --no-auto-commits --no-show-model-warnings --no-check-update --message $Task @Files
     }
   }
   if ($LASTEXITCODE) { Write-Host ">> $Engine exited with code $LASTEXITCODE" }
