@@ -7,6 +7,8 @@ Usage : local-worker.ps1 [-e aider|claude] [-m std|alt|cloud] <name> "<precise t
   -m std (default)   : standard coding model on your remote (LAN) Ollama server, or local Ollama with an NVIDIA GPU
   -m cloud           : Ollama Cloud model, opt-in (needs a plan with cloud quota); falls back to std if refused
   -m alt             : alternative model, only if std refuses a legitimate task
+  -f diff            : aider edit format (whole, diff, udiff). Use diff for small edits in a big file:
+                       with whole, the model rewrites the entire file and may drop or "fix" other lines
 Backends : remote Ollama server (OLLAMA_REMOTE_URL), else local Ollama (only with an NVIDIA GPU). Ollama Cloud only with -m cloud.
   "<precise task>" may be @path\to\task.txt : the task is read from that file (for long tasks).
 Result : a commit on branch local/<name>, in a separate worktree. Review, then merge.
@@ -21,6 +23,7 @@ Configuration (environment variables, all optional) :
 param(
   [Alias('e')][ValidateSet('claude','aider')][string]$Engine = 'aider',
   [Alias('m')][ValidateSet('cloud','std','alt')][string]$Kind = 'std',
+  [Alias('f')][ValidateSet('','whole','diff','udiff')][string]$EditFormat = '',
   [Parameter(Position=0, Mandatory)][string]$Name,
   [Parameter(Position=1, Mandatory)][string]$Task,
   [Parameter(Position=2, ValueFromRemainingArguments)][string[]]$Files
@@ -134,6 +137,7 @@ try {
     'aider' {
       $env:OLLAMA_API_BASE = $OllamaUrl
       $Msg = if ($TaskFile) { @('--message-file', $TaskFile) } else { @('--message', $Task) }
+      if ($EditFormat) { $Msg += @('--edit-format', $EditFormat) }
       aider --model "ollama_chat/$Model" --yes-always --analytics-disable --no-detect-urls --no-auto-commits --no-show-model-warnings --no-check-update @Msg @Files
     }
   }
