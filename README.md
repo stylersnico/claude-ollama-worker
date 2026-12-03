@@ -152,6 +152,10 @@ For a project where you want Claude to code directly, add an exception in that p
 
 `ollama-logproxy.py` is a transparent proxy on `127.0.0.1:11435` in front of the local Ollama. The worker starts it automatically if Python is available and routes local and cloud requests through it. Requests to a remote server bypass it. It is started from the script folder, so it never keeps a worktree locked.
 
+## Security audit
+
+See [SECURITY-AUDIT.md](SECURITY-AUDIT.md): the findings fixed after a review of this script, with the attack each one allowed and how it was fixed.
+
 ## License
 
 MIT
