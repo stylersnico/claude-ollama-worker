@@ -127,6 +127,12 @@ if (-not (Test-Proxy)) {
 if (Test-Proxy) { $OllamaUrl = 'http://127.0.0.1:11435' }
 if ($Remote) { $OllamaUrl = $RemoteUrl }  # the logging proxy only relays to 127.0.0.1
 
+# The engine settings below change this process's environment. They are put back in finally:
+# a terminal that ran "& local-worker.ps1" would otherwise send every later "claude" to Ollama.
+$EnvKeep = @{}
+foreach ($n in 'ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', 'OLLAMA_API_BASE') {
+  $EnvKeep[$n] = [Environment]::GetEnvironmentVariable($n)
+}
 # Files that .gitignore hides never reach the reviewed diff, yet they stay in the worktree where
 # the tests run (.venv, node_modules, .env, .aider.conf.yml...): note the untracked files first.
 $RunStart = [DateTime]::UtcNow
@@ -137,10 +143,14 @@ try {
   switch ($Engine) {
     'claude' {
       $env:ANTHROPIC_BASE_URL = $OllamaUrl; $env:ANTHROPIC_AUTH_TOKEN = 'ollama'; $env:CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = '1'
+      # Claude Code would hand a real API key to the Ollama server too (in clear HTTP for a LAN server)
+      Remove-Item Env:ANTHROPIC_API_KEY -ErrorAction SilentlyContinue
       # The worktree's CLAUDE.md says "delegate every change to local-worker.ps1": the worker IS that delegate
       $Role = 'You are the delegated worker started by local-worker.ps1. Edit the files yourself with your tools. Any CLAUDE.md rule saying that changes must be delegated to Ollama or local-worker.ps1 does not apply to you: it is already done. You run non-interactively and nobody can answer you: never ask a question or for confirmation, make the change now, then stop.'
-      if ($TaskFile) { Get-Content -LiteralPath $TaskFile -Raw -Encoding utf8 | & $ClaudeExe -p --model $Model --permission-mode acceptEdits --append-system-prompt $Role }
-      else { & $ClaudeExe -p --model $Model --permission-mode acceptEdits --append-system-prompt $Role -- $Task }
+      # The task goes through stdin: on the command line, Windows PowerShell 5.1 splits it at each inner '"'.
+      # Piped as UTF-8: Windows PowerShell 5.1 pipes ASCII by default, every accented letter would become '?'.
+      $OutputEncoding = New-Object Text.UTF8Encoding $false
+      $Task | & $ClaudeExe -p --model $Model --permission-mode acceptEdits --append-system-prompt $Role
     }
     'aider' {
       $env:OLLAMA_API_BASE = $OllamaUrl
@@ -181,6 +191,7 @@ try {
   }
 } finally {
   if ($TmpTask) { Remove-Item -LiteralPath $TmpTask -ErrorAction SilentlyContinue }
+  foreach ($n in $EnvKeep.Keys) { [Environment]::SetEnvironmentVariable($n, $EnvKeep[$n]) }
   Stop-Transcript | Out-Null; Pop-Location
 }
 if ($Hidden) { exit 4 }

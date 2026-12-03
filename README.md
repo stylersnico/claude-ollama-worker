@@ -77,6 +77,8 @@ $env:WORKER_MODEL_CLOUD = 'gpt-oss:120b-cloud'
 
 Ollama's API has no authentication: anyone who can reach the server can pull, replace (`/api/create`) or delete models, and read the code you send in clear HTTP. Bind it to the LAN interface only, allow only your workstations in the server's firewall, and keep it off networks you don't trust (IoT, guests).
 
+The script sets `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN` and `OLLAMA_API_BASE` for the engine only, and puts them back when it ends, even after an error. For the Claude Code engine it also removes `ANTHROPIC_API_KEY` from the environment: a real API key never goes to the Ollama server.
+
 Avoid very small models (3B and below): they are too weak for real code.
 
 With Claude Code headless on a local Ollama, raise Ollama's context window (`OLLAMA_CONTEXT_LENGTH=65536`): Claude Code's system prompt does not fit in the default one.
@@ -89,7 +91,7 @@ Run it from inside the git repository you want to change:
 local-worker.ps1 -e aider fix-encoding "In md2docx.py, replace the Unicode characters in every print() with ASCII equivalents. Change nothing else. Done when every print() in md2docx.py is ASCII only." md2docx.py
 ```
 
-A task that contains double quotes goes in a file (`@task.txt`): when the script is started as a separate process (`powershell -File`, or from Claude Code's shell), Windows PowerShell 5.1 splits the argument at each inner `"` before the script sees it. The script passes the task to aider through a file and puts `--` before the file names, so the pieces can never become aider options, but the task itself would arrive truncated.
+A task that contains double quotes goes in a file (`@task.txt`): when the script is started as a separate process (`powershell -File`, or from Claude Code's shell), Windows PowerShell 5.1 splits the argument at each inner `"` before the script sees it. The script passes the task to aider through a file, and to Claude Code through stdin, and puts `--` before the file names, so the pieces can never become aider options, but the task itself would arrive truncated.
 
 | Option | Values | Default |
 |---|---|---|
