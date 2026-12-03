@@ -1,6 +1,6 @@
 # Security audit
 
-Audit of this tool: `local-worker.ps1`, `ollama-logproxy.py` and the README. The behaviour of aider was checked against its source code. The git listings that the fix of M1 relies on were tested in a scratch repository with a worktree. The PowerShell changes were reviewed, but not run on Windows during the audit.
+Audit of this tool: `local-worker.ps1`, `ollama-logproxy.py` and the README. The behaviour of aider was checked against its source code. H1 and its fix were reproduced under Windows PowerShell 5.1. The fixes of M1 and L1 were reviewed but not run on Windows. The git listings that the fix of M1 relies on were tested in a scratch repository with a worktree.
 
 This report lists the findings that are fixed.
 
@@ -34,6 +34,12 @@ reached aider as `--message "Fix x" --lint-cmd "powershell …|iex" --auto-lint 
 **Fix**: the task always reaches aider through a temporary UTF-8 file (`--message-file`), which is removed at the end. `--` now comes before the file names. The Claude Code engine already had `--` before the task. Since `aea7fa4` it gets the task through stdin, so the task also arrives whole.
 
 **Check against aider's source**: `--lint-cmd` runs through `subprocess` with `shell=True`, `--auto-lint` defaults to true, and lint runs on every edited file.
+
+**Check under Windows PowerShell 5.1**, with a stand-in `aider` that prints its arguments:
+
+- Before the fix, `--lint-cmd calc.exe` in the task reached aider as an option.
+- After the fix, run in the same process, the whole task is in the file, and aider only receives `app.py` as a file name.
+- Started with `powershell -File`, the pieces of the task arrive after `--`, as file names, never as options.
 
 ---
 
