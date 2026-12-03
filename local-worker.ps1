@@ -12,6 +12,8 @@ Usage : local-worker.ps1 [-e aider|claude] [-m std|alt|cloud] <name> "<precise t
 Backends : remote Ollama server (OLLAMA_REMOTE_URL), else local Ollama (only with an NVIDIA GPU). Ollama Cloud only with -m cloud.
   "<precise task>" may be @path\to\task.txt : the task is read from that file (for long tasks).
 Result : a commit on branch local/<name>, in a separate worktree. Review, then merge.
+  Exit code 4 : the run also created or changed files that .gitignore hides. They are listed at the end:
+                they are not in the diff, but they stay in the worktree.
 
 Configuration (environment variables, all optional) :
   WORKER_LOCAL_ONLY   1 = never use Ollama Cloud on this machine (-m cloud becomes -m std)
@@ -125,6 +127,12 @@ if (-not (Test-Proxy)) {
 if (Test-Proxy) { $OllamaUrl = 'http://127.0.0.1:11435' }
 if ($Remote) { $OllamaUrl = $RemoteUrl }  # the logging proxy only relays to 127.0.0.1
 
+# Files that .gitignore hides never reach the reviewed diff, yet they stay in the worktree where
+# the tests run (.venv, node_modules, .env, .aider.conf.yml...): note the untracked files first.
+$RunStart = [DateTime]::UtcNow
+$UntrackedBefore = @{}; foreach ($f in @(git -c core.quotepath=off ls-files --others)) { $UntrackedBefore[$f] = $true }
+$Hidden = @()
+
 try {
   switch ($Engine) {
     'claude' {
@@ -150,6 +158,11 @@ try {
   }
   if ($LASTEXITCODE) { Write-Host ">> $Engine exited with code $LASTEXITCODE" }
 
+  # Ignored files that the run created or changed. aider's own chat history and tag cache are expected.
+  $Hidden = @(git -c core.quotepath=off ls-files --others --ignored --exclude-standard | Where-Object {
+      -not ($Engine -eq 'aider' -and $_ -match '^\.aider\.(chat\.history\.md|input\.history|tags\.cache\.v\d+/)') -and
+      (-not $UntrackedBefore.ContainsKey($_) -or [IO.File]::GetLastWriteTimeUtc((Join-Path $Wt $_)) -ge $RunStart) })
+
   git add -A
   git diff --cached --quiet
   # Commit subject : first line of the task, shortened (a long multi-line task breaks git's argument parsing)
@@ -161,7 +174,13 @@ try {
   git --no-pager diff --stat "$Base...HEAD"
   Write-Host ">> Review : git diff $Base...$Branch"
   Write-Host ">> Merge  : git merge --no-ff $Branch; git worktree remove '$Wt'; git branch -d $Branch"
+  if ($Hidden) {
+    Write-Host ">> WARNING: the run created or changed files that .gitignore hides. They are NOT in the diff, but they stay in the worktree:"
+    $Hidden | ForEach-Object { Write-Host "     $_" }
+    Write-Host ">> Read or delete them before running anything in the worktree (tests, npm, pip, aider, claude)."
+  }
 } finally {
   if ($TmpTask) { Remove-Item -LiteralPath $TmpTask -ErrorAction SilentlyContinue }
   Stop-Transcript | Out-Null; Pop-Location
 }
+if ($Hidden) { exit 4 }

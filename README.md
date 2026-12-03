@@ -110,6 +110,8 @@ git branch -d local/fix-encoding
 
 If the diff is wrong, run the script again with the same `<name>` and a correction task: it reuses the branch and adds a commit.
 
+The diff never shows files that `.gitignore` hides, yet they stay in the worktree where you test. Examples are a `.pth` file in `.venv`, which Python runs at startup, a changed file in `node_modules`, or an `.aider.conf.yml` that the next aider run in that worktree loads. The script lists every such file that the run created or changed, apart from aider's own history and cache, and exits with code 4. Read or delete them before you run anything in the worktree, or test from a fresh checkout of the branch.
+
 ### Writing a good task
 
 One task, one goal. Give the model:
