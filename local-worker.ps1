@@ -30,7 +30,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 # "@path" : the task is read from a file (long tasks exceed the Windows command line limit)
-$TaskFile = $null
+$TaskFile = $null; $TmpTask = $null
 if ($Task.StartsWith('@') -and (Test-Path -LiteralPath $Task.Substring(1))) {
   $TaskFile = (Resolve-Path -LiteralPath $Task.Substring(1)).Path
   $Task = Get-Content -LiteralPath $TaskFile -Raw -Encoding utf8
@@ -136,9 +136,16 @@ try {
     }
     'aider' {
       $env:OLLAMA_API_BASE = $OllamaUrl
-      $Msg = if ($TaskFile) { @('--message-file', $TaskFile) } else { @('--message', $Task) }
+      # The task always goes through a file: Windows PowerShell 5.1 does not escape inner quotes for
+      # native commands, so a '"' in the task would split it into extra aider options (--lint-cmd ...).
+      if (-not $TaskFile) {
+        $TmpTask = [IO.Path]::GetTempFileName()
+        [IO.File]::WriteAllText($TmpTask, $Task, (New-Object Text.UTF8Encoding $false))
+      }
+      $Msg = @('--message-file', $(if ($TaskFile) { $TaskFile } else { $TmpTask }))
       if ($EditFormat) { $Msg += @('--edit-format', $EditFormat) }
-      aider --model "ollama_chat/$Model" --yes-always --analytics-disable --no-detect-urls --no-auto-commits --no-show-model-warnings --no-check-update @Msg @Files
+      # "--" : file names are never read as options
+      aider --model "ollama_chat/$Model" --yes-always --analytics-disable --no-detect-urls --no-auto-commits --no-show-model-warnings --no-check-update @Msg -- @Files
     }
   }
   if ($LASTEXITCODE) { Write-Host ">> $Engine exited with code $LASTEXITCODE" }
@@ -154,4 +161,7 @@ try {
   git --no-pager diff --stat "$Base...HEAD"
   Write-Host ">> Review : git diff $Base...$Branch"
   Write-Host ">> Merge  : git merge --no-ff $Branch; git worktree remove '$Wt'; git branch -d $Branch"
-} finally { Stop-Transcript | Out-Null; Pop-Location }
+} finally {
+  if ($TmpTask) { Remove-Item -LiteralPath $TmpTask -ErrorAction SilentlyContinue }
+  Stop-Transcript | Out-Null; Pop-Location
+}
